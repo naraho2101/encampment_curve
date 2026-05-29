@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Encampment Access by Walking Distance</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: transparent;
+      color: #ffffff;
+    }
+    main { max-width: 1100px; margin: 0 auto; }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 24px;
+      align-items: center;
+      margin-bottom: 12px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .legend-item { display: flex; align-items: center; gap: 8px; }
+    svg { width: 100%; height: auto; display: block; }
+    svg text { font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    /* Floating tooltip — fixed so it's never clipped */
+    .tip {
+      position: fixed;
+      pointer-events: none;
+      z-index: 1000;
+      background: #1C1A18;
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+      line-height: 1.6;
+      opacity: 0;
+      transition: opacity 80ms ease;
+      transform: translate(-50%, calc(-100% - 12px));
+      box-shadow: 0 3px 14px rgba(0,0,0,0.65);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="legend" id="legend"></div>
+    <svg viewBox="0 0 1000 520" id="chart" role="img"
+         aria-label="Line chart showing percent of encampment sites with access to each utility type by walking distance."></svg>
+  </main>
+  <div class="tip" id="tip"></div>
+
+  <script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const WALK_M_PER_MIN = 1609.344 / 20;   // 1 mile = 20 min → 80.467 m/min
+    const TOTAL_REPORTS = 268106;
+
+    function formatDistance(m) {
+      const miles = m / 1609.344;
+      if (miles < 0.1) return `${Math.round((m / 0.3048) / 10) * 10} ft`;
+      return `${parseFloat((Math.ceil(miles * 100) / 100).toFixed(2))} mi`;
+    }
+
+    // ---- data ----
+    // Percentages computed from ALL 268,106 encampment reports (seattle_encampment_reports.csv)
+    // using KD-tree nearest-neighbour to actual resource locations:
+    //   Transit → [Cleaned] seattle_transit_stops.csv   (2,818 stops)
+    //   Park    → Seattle_Parks_And_Recreation_Park_Addresses_20260528.csv  (412 parks)
+    //   Food    → food_resources_seattle_only.csv  (113 resources)
+    //   Shelter → [Cleaned] seattle_shelters_2026.csv  (25 shelters)
+    const distances = [0, 76.2, 152.4, 304.8, 402.336, 804.672, 1609.344, 3218.688];
+    const series = {
+      Transit: [0.0, 27.0, 63.9, 91.9, 96.8,  99.8, 100.0, 100.0],
+      Park:    [0.0, 14.3, 31.1, 58.1, 73.0,  95.2, 100.0, 100.0],
+      Food:    [0.0,  5.0, 13.9, 34.1, 45.6,  76.4,  94.9,  99.8],
+      Shelter: [0.0,  0.9,  3.6, 12.1, 17.0,  43.1,  63.4,  84.9],
+    };
+    // Brand palette: Chili / Ghost Pepper / Rebel-gold / off-white
+    const utils = [
+      { name: "Transit", color: "#EB450E", shape: "circle"   },
+      { name: "Park",    color: "#D3FE89", shape: "triangle" },
+      { name: "Food",    color: "#A89060", shape: "square"   },
+      { name: "Shelter", color: "#F5F2EB", shape: "diamond"  },
+    ];
+
+    // ---- layout ----
+    const W = 1000, H = 520;
+    // top: 52px → leaves room for the ref-line labels sitting above the plot
+    const M = { top: 52, right: 40, bottom: 60, left: 70 };
+    const innerW = W - M.left - M.right;
+    const innerH = H - M.top - M.bottom;
+    const maxVal = 3218.688;   // 2 mi in metres
+
+    // linear x-scale: proportionally honest distance
+    const xScale = m => M.left + (m / maxVal) * innerW;
+    const yScale = p => M.top  + (1 - p / 100) * innerH;
+
+    const chart = document.getElementById("chart");
+
+    function el(tag, attrs, text) {
+      const e = document.createElementNS(SVG_NS, tag);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      if (text != null) e.textContent = text;
+      return e;
+    }
+    function markerShape(shape, x, y, color) {
+      const r = 4.5;
+      if (shape === "circle")
+        return el("circle",  { cx: x, cy: y, r, fill: color });
+      if (shape === "square")
+        return el("rect",    { x: x - r, y: y - r, width: r * 2, height: r * 2, fill: color });
+      if (shape === "triangle")
+        return el("polygon", { points: `${x},${y - r * 1.2} ${x - r},${y + r * 0.9} ${x + r},${y + r * 0.9}`, fill: color });
+      if (shape === "diamond")
+        return el("polygon", { points: `${x},${y - r * 1.2} ${x + r},${y} ${x},${y + r * 1.2} ${x - r},${y}`, fill: color });
+    }
+
+    const yTicks = [0, 25, 50, 75, 100];
+
+    // 1) horizontal gridlines
+    yTicks.forEach(p => chart.appendChild(el("line", {
+      x1: M.left, y1: yScale(p), x2: M.left + innerW, y2: yScale(p),
+      stroke: "rgba(255,255,255,0.08)", "stroke-width": 1
+    })));
+
+    // 2) reference lines — 3 / 10 / 20 min — labels sit ABOVE the plot top edge
+    const refLines = [
+      { mins: 3,  label: "3 min" },
+      { mins: 10, label: "10 min" },
+      { mins: 20, label: "20 min" },
+    ];
+    refLines.forEach(r => {
+      const rx = xScale(r.mins * WALK_M_PER_MIN);
+      // dashed line through the data area only
+      chart.appendChild(el("line", {
+        x1: rx, y1: M.top, x2: rx, y2: M.top + innerH,
+        stroke: "rgba(255,255,255,0.28)", "stroke-width": 1, "stroke-dasharray": "4,4"
+      }));
+      // label above the plot — centered on the line
+      chart.appendChild(el("text", {
+        x: rx, y: M.top - 9,
+        fill: "rgba(255,255,255,0.50)", "font-size": 10,
+        "font-style": "italic", "text-anchor": "middle"
+      }, r.label));
+    });
+
+    // Monotone cubic (Fritsch-Carlson) spline — smooth, no overshoot
+    function buildSpline(xs, ys) {
+      const n = xs.length;
+      const delta = [];
+      for (let i = 0; i < n - 1; i++)
+        delta.push((ys[i+1] - ys[i]) / (xs[i+1] - xs[i]));
+      const mt = new Array(n);
+      mt[0] = delta[0];
+      mt[n-1] = delta[n-2];
+      for (let i = 1; i < n - 1; i++)
+        mt[i] = delta[i-1] * delta[i] <= 0 ? 0 : (delta[i-1] + delta[i]) / 2;
+      for (let i = 0; i < n - 1; i++) {
+        if (delta[i] === 0) { mt[i] = mt[i+1] = 0; continue; }
+        const a = mt[i] / delta[i], b = mt[i+1] / delta[i];
+        const tau = a * a + b * b;
+        if (tau > 9) { const s = 3 / Math.sqrt(tau); mt[i] = s * a * delta[i]; mt[i+1] = s * b * delta[i]; }
+      }
+      return { xs, ys, mt };
+    }
+    function splinePath({ xs, ys, mt }) {
+      let path = `M ${xs[0]},${ys[0]}`;
+      for (let i = 0; i < xs.length - 1; i++) {
+        const h = xs[i+1] - xs[i];
+        path += ` C ${xs[i] + h/3},${ys[i] + mt[i]*h/3} ${xs[i+1] - h/3},${ys[i+1] - mt[i+1]*h/3} ${xs[i+1]},${ys[i+1]}`;
+      }
+      return path;
+    }
+    // Evaluate the cubic Hermite spline at a screen-x → returns screen-y (dot sits exactly on curve)
+    function evalSpline({ xs, ys, mt }, sx) {
+      const n = xs.length;
+      if (sx <= xs[0]) return ys[0];
+      if (sx >= xs[n-1]) return ys[n-1];
+      let i = 0;
+      while (i < n - 2 && sx > xs[i+1]) i++;
+      const h = xs[i+1] - xs[i], t = (sx - xs[i]) / h, t2 = t*t, t3 = t2*t;
+      return (2*t3 - 3*t2 + 1)*ys[i] + (t3 - 2*t2 + t)*h*mt[i] + (-2*t3 + 3*t2)*ys[i+1] + (t3 - t2)*h*mt[i+1];
+    }
+
+    // 3) data lines + cache splines (drawn before markers so markers sit on top)
+    const splines = {};
+    utils.forEach(u => {
+      const xs = distances.map(m => xScale(m));
+      const ys = series[u.name].map(p => yScale(p));
+      const spl = buildSpline(xs, ys);
+      splines[u.name] = spl;
+      chart.appendChild(el("path", {
+        d: splinePath(spl), fill: "none", stroke: u.color, "stroke-width": 2.5,
+        "stroke-linecap": "round", "stroke-linejoin": "round",
+      }));
+    });
+
+    // 4) markers + invisible hit-areas for hover tooltips
+    const tip = document.getElementById("tip");
+
+    // Markers at the three reference-line positions + 2 mi endpoint
+    const MARKER_DISTS = [
+      { m: 3  * WALK_M_PER_MIN, tipLabel: "3 min walk"  },
+      { m: 10 * WALK_M_PER_MIN, tipLabel: "10 min walk" },
+      { m: 20 * WALK_M_PER_MIN, tipLabel: "20 min walk" },
+      { m: 3218.688,            tipLabel: "2 mi"        },
+    ];
+
+    utils.forEach(u => {
+      MARKER_DISTS.forEach(({ m, tipLabel }) => {
+        const px = xScale(m);
+        const py = evalSpline(splines[u.name], px);   // exact spline y — dot sits on the curve
+        const pct = Math.round((1 - (py - M.top) / innerH) * 1000) / 10;
+
+        chart.appendChild(markerShape(u.shape, px, py, u.color));
+
+        const hit = el("circle", { cx: px, cy: py, r: 13, fill: "transparent", style: "cursor:default" });
+        hit.addEventListener("mousemove", e => {
+          const count = Math.round(pct / 100 * TOTAL_REPORTS).toLocaleString();
+          tip.innerHTML =
+            `<span style="color:${u.color};font-weight:700">${u.name}</span>` +
+            `<br><span style="font-size:14px;font-weight:600">${pct}%</span>` +
+            `<span style="color:rgba(255,255,255,0.45);font-size:10px">&nbsp; at ${tipLabel}</span>` +
+            `<br><span style="color:rgba(255,255,255,0.55);font-size:11px">${count} reports</span>`;
+          tip.style.left    = e.clientX + "px";
+          tip.style.top     = e.clientY + "px";
+          tip.style.opacity = "1";
+        });
+        hit.addEventListener("mouseleave", () => { tip.style.opacity = "0"; });
+        chart.appendChild(hit);
+      });
+    });
+
+    // 5) axes
+    chart.appendChild(el("line", {
+      x1: M.left, y1: M.top, x2: M.left, y2: M.top + innerH,
+      stroke: "rgba(255,255,255,0.25)", "stroke-width": 1
+    }));
+    chart.appendChild(el("line", {
+      x1: M.left, y1: M.top + innerH, x2: M.left + innerW, y2: M.top + innerH,
+      stroke: "rgba(255,255,255,0.25)", "stroke-width": 1
+    }));
+
+    // y-axis tick labels
+    yTicks.forEach(p => chart.appendChild(el("text", {
+      x: M.left - 10, y: yScale(p),
+      fill: "rgba(255,255,255,0.70)", "font-size": 11,
+      "text-anchor": "end", "dominant-baseline": "middle", class: "tnum"
+    }, p + "%")));
+
+    // x-axis tick labels — only at the 3 / 10 / 20 min walk positions
+    // (these align exactly with the reference lines drawn above the plot)
+    const xLabels = [
+      { m: 3  * WALK_M_PER_MIN, label: formatDistance(3  * WALK_M_PER_MIN) },
+      { m: 10 * WALK_M_PER_MIN, label: formatDistance(10 * WALK_M_PER_MIN) },
+      { m: 20 * WALK_M_PER_MIN, label: formatDistance(20 * WALK_M_PER_MIN) },
+    ];
+    xLabels.forEach(({ m, label }) => {
+      chart.appendChild(el("line", {
+        x1: xScale(m), y1: M.top + innerH, x2: xScale(m), y2: M.top + innerH + 5,
+        stroke: "rgba(255,255,255,0.25)", "stroke-width": 1
+      }));
+      chart.appendChild(el("text", {
+        x: xScale(m), y: M.top + innerH + 18,
+        fill: "rgba(255,255,255,0.70)", "font-size": 11,
+        "text-anchor": "middle", class: "tnum"
+      }, label));
+    });
+
+    // axis titles
+    chart.appendChild(el("text", {
+      x: M.left + innerW / 2, y: H - 12,
+      fill: "rgba(255,255,255,0.70)", "font-size": 12, "text-anchor": "middle"
+    }, "Walking distance"));
+
+    const ytx = 18, yty = M.top + innerH / 2;
+    chart.appendChild(el("text", {
+      x: ytx, y: yty, fill: "rgba(255,255,255,0.70)", "font-size": 12,
+      "text-anchor": "middle", transform: `rotate(-90,${ytx},${yty})`
+    }, "% of encampment sites with access"));
+
+    // ---- legend ----
+    const legendEl = document.getElementById("legend");
+    utils.forEach(u => {
+      const item = document.createElement("div");
+      item.className = "legend-item";
+      const svg = document.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("width", 14);
+      svg.setAttribute("height", 14);
+      svg.setAttribute("viewBox", "0 0 14 14");
+      svg.appendChild(markerShape(u.shape, 7, 7, u.color));
+      const span = document.createElement("span");
+      span.style.color = u.color;
+      span.textContent = u.name;
+      item.append(svg, span);
+      legendEl.appendChild(item);
+    });
+  </script>
+</body>
+</html>
